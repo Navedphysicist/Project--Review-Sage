@@ -1,0 +1,13 @@
+# Complete configuration for Review Sage Scraper Agent
+GOOGLE_API_KEY=your_google_api_key_here
+GEMINI_MODEL=gemini-1.5-flash
+
+# Scraping Configuration
+SCRAPING_DELAY=2
+MAX_MOVIES_PER_PLATFORM=50
+USER_AGENT=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36
+
+# Data Configuration
+DATA_DIR=data
+MOVIES_FILE=movies.json
+EMBEDDINGS_DIR=embeddings

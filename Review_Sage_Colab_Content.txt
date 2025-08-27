@@ -1,0 +1,490 @@
+# 🎬 Review Sage - Complete Scraper Agent
+# Copy this content into Google Colab cells
+
+## Cell 1: Install Dependencies
+!pip install google-generativeai langchain langchain-google-genai langgraph beautifulsoup4 requests lxml python-dotenv chromadb pandas numpy
+
+## Cell 2: Configuration Setup
+import os
+from dotenv import load_dotenv
+
+# Set your Google API key
+GOOGLE_API_KEY = "your_google_api_key_here"  # Replace with your actual key
+GEMINI_MODEL = "gemini-1.5-flash"
+
+# Scraping Configuration
+SCRAPING_DELAY = 2
+MAX_MOVIES_PER_PLATFORM = 20
+USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+
+# Platform URLs
+PLATFORMS = {
+    "imdb": {
+        "base_url": "https://www.imdb.com",
+        "search_url": "https://www.imdb.com/search/title/",
+        "headers": {
+            "User-Agent": USER_AGENT,
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+        }
+    },
+    "bookmyshow": {
+        "base_url": "https://in.bookmyshow.com",
+        "search_url": "https://in.bookmyshow.com/search/",
+        "headers": {
+            "User-Agent": USER_AGENT,
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+        }
+    }
+}
+
+print("✅ Configuration loaded successfully!")
+
+## Cell 3: Data Models
+from dataclasses import dataclass
+from typing import List, Optional, Dict, Any
+from datetime import datetime
+
+@dataclass
+class Movie:
+    """Simple movie data model."""
+    title: str
+    year: Optional[int] = None
+    rating: Optional[float] = None
+    genre: Optional[str] = None
+    platform: str = ""
+    platform_id: str = ""
+    url: str = ""
+    description: str = ""
+    director: str = ""
+    cast: List[str] = None
+    reviews: List[str] = None
+    created_at: str = ""
+    
+    def __post_init__(self):
+        if self.cast is None:
+            self.cast = []
+        if self.reviews is None:
+            self.reviews = []
+        if not self.created_at:
+            self.created_at = datetime.now().isoformat()
+    
+    def to_dict(self) -> Dict[str, Any]:
+        """Convert to dictionary."""
+        return {
+            "title": self.title,
+            "year": self.year,
+            "rating": self.rating,
+            "genre": self.genre,
+            "platform": self.platform,
+            "platform_id": self.platform_id,
+            "url": self.url,
+            "description": self.description,
+            "director": self.director,
+            "cast": self.cast,
+            "reviews": self.reviews,
+            "created_at": self.created_at
+        }
+
+@dataclass
+class ScrapingResult:
+    """Result of scraping operation."""
+    platform: str
+    success: bool
+    movies: List[Movie]
+    total_movies: int
+    error_message: Optional[str] = None
+    processing_time: float = 0.0
+    
+    def to_dict(self) -> Dict[str, Any]:
+        """Convert to dictionary."""
+        return {
+            "platform": self.platform,
+            "success": self.success,
+            "total_movies": self.total_movies,
+            "error_message": self.error_message,
+            "processing_time": self.processing_time,
+            "movies": [movie.to_dict() for movie in self.movies]
+        }
+
+print("✅ Data models created successfully!")
+
+## Cell 4: Scraper Agent
+import time
+import requests
+from bs4 import BeautifulSoup
+from typing import List, Dict, Any
+from urllib.parse import urljoin
+
+def scrape_imdb_movies(search_term: str = "", max_movies: int = 20) -> ScrapingResult:
+    """Scrape movies from IMDB."""
+    start_time = time.time()
+    movies = []
+    
+    try:
+        if search_term:
+            search_url = f"{PLATFORMS['imdb']['search_url']}?title={search_term}&title_type=feature"
+        else:
+            search_url = f"{PLATFORMS['imdb']['search_url']}?title_type=feature&sort=num_votes,desc"
+        
+        response = requests.get(search_url, headers=PLATFORMS['imdb']['headers'], timeout=30)
+        response.raise_for_status()
+        
+        soup = BeautifulSoup(response.content, 'html.parser')
+        containers = soup.find_all('div', class_='lister-item mode-advanced')
+        
+        for container in containers[:max_movies]:
+            try:
+                title_elem = container.find('h3', class_='lister-item-header')
+                if not title_elem:
+                    continue
+                
+                title = title_elem.find('a').text.strip()
+                year_elem = title_elem.find('span', class_='lister-item-year')
+                year = int(year_elem.text.strip('()')) if year_elem else None
+                
+                rating_elem = container.find('div', class_='ratings-bar')
+                rating = None
+                if rating_elem:
+                    rating_text = rating_elem.find('strong').text.strip()
+                    rating = float(rating_text) if rating_text != 'N/A' else None
+                
+                genre_elem = container.find('span', class_='genre')
+                genre = genre_elem.text.strip() if genre_elem else None
+                
+                movie_url = urljoin(PLATFORMS['imdb']['base_url'], title_elem.find('a')['href'])
+                
+                movie = Movie(title=title, year=year, rating=rating, genre=genre,
+                            platform="imdb", platform_id=movie_url.split('/')[-2], url=movie_url)
+                movies.append(movie)
+                
+            except Exception as e:
+                print(f"Error parsing movie: {e}")
+                continue
+        
+        time.sleep(SCRAPING_DELAY)
+        return ScrapingResult(platform="imdb", success=True, movies=movies,
+                            total_movies=len(movies), processing_time=time.time() - start_time)
+        
+    except Exception as e:
+        return ScrapingResult(platform="imdb", success=False, movies=[], total_movies=0,
+                            error_message=str(e), processing_time=time.time() - start_time)
+
+def scrape_bookmyshow_movies(search_term: str = "", max_movies: int = 20) -> ScrapingResult:
+    """Scrape movies from BookMyShow."""
+    start_time = time.time()
+    movies = []
+    
+    try:
+        if search_term:
+            search_url = f"{PLATFORMS['bookmyshow']['search_url']}?q={search_term}"
+        else:
+            search_url = f"{PLATFORMS['bookmyshow']['base_url']}/movies"
+        
+        response = requests.get(search_url, headers=PLATFORMS['bookmyshow']['headers'], timeout=30)
+        response.raise_for_status()
+        
+        soup = BeautifulSoup(response.content, 'html.parser')
+        containers = soup.find_all('div', class_='movie-card')
+        
+        for container in containers[:max_movies]:
+            try:
+                title_elem = container.find('h3', class_='movie-title')
+                if not title_elem:
+                    continue
+                
+                title = title_elem.text.strip()
+                movie = Movie(title=title, platform="bookmyshow",
+                            platform_id=title.lower().replace(' ', '-'), url=search_url)
+                movies.append(movie)
+                
+            except Exception as e:
+                print(f"Error parsing movie: {e}")
+                continue
+        
+        time.sleep(SCRAPING_DELAY)
+        return ScrapingResult(platform="bookmyshow", success=True, movies=movies,
+                            total_movies=len(movies), processing_time=time.time() - start_time)
+        
+    except Exception as e:
+        return ScrapingResult(platform="bookmyshow", success=False, movies=[], total_movies=0,
+                            error_message=str(e), processing_time=time.time() - start_time)
+
+def scrape_with_workflow(search_term: str = "", max_movies: int = 20) -> Dict[str, Any]:
+    """Main scraping workflow."""
+    print("🚀 Starting scraping workflow...")
+    
+    print("🕷️ Scraping IMDB...")
+    imdb_result = scrape_imdb_movies(search_term, max_movies)
+    
+    print("🕷️ Scraping BookMyShow...")
+    bms_result = scrape_bookmyshow_movies(search_term, max_movies)
+    
+    all_movies = []
+    if imdb_result.success:
+        all_movies.extend(imdb_result.movies)
+    if bms_result.success:
+        all_movies.extend(bms_result.movies)
+    
+    total_movies = len(all_movies)
+    successful_platforms = sum(1 for r in [imdb_result, bms_result] if r.success)
+    
+    workflow_result = {
+        "search_term": search_term, "total_movies": total_movies,
+        "successful_platforms": successful_platforms,
+        "platforms": [r.platform for r in [imdb_result, bms_result] if r.success],
+        "movies": [movie.to_dict() for movie in all_movies], "status": "completed"
+    }
+    
+    print(f"✅ Scraping workflow completed! Found {total_movies} movies from {successful_platforms} platforms.")
+    return workflow_result
+
+print("✅ Scraper agent created successfully!")
+
+## Cell 5: LangGraph Workflow
+from typing import Dict, Any, List
+from langgraph.graph import StateGraph, START, END
+
+def create_scraping_workflow():
+    """Create the scraping workflow."""
+    
+    # Define the state
+    class ScrapingWorkflowState:
+        """State for the scraping workflow."""
+        
+        def __init__(self):
+            self.platforms = ["imdb", "bookmyshow"]
+            self.current_platform = 0
+            self.movies = []
+            self.status = "starting"
+            self.error = None
+            self.search_term = ""
+            self.max_movies = 20
+    
+    # Define nodes
+    def start_node(state: ScrapingWorkflowState) -> Dict[str, Any]:
+        """Start the workflow."""
+        print(f"🚀 Starting scraping workflow for: {state.search_term or 'all movies'}")
+        state.status = "scraping"
+        return {"status": "scraping", "platforms": state.platforms}
+    
+    def scrape_platform_node(state: ScrapingWorkflowState) -> Dict[str, Any]:
+        """Scrape a specific platform."""
+        if state.current_platform >= len(state.platforms):
+            return {"status": "completed"}
+        
+        platform = state.platforms[state.current_platform]
+        print(f"🕷️ Scraping {platform}...")
+        
+        try:
+            if platform == "imdb":
+                result = scrape_imdb_movies(state.search_term, state.max_movies)
+            elif platform == "bookmyshow":
+                result = scrape_bookmyshow_movies(state.search_term, state.max_movies)
+            else:
+                print(f"❌ Unknown platform: {platform}")
+                state.current_platform += 1
+                return {"status": "scraping"}
+            
+            if result.success:
+                print(f"✅ Found {len(result.movies)} movies from {platform}")
+                state.movies.extend(result.movies)
+            else:
+                print(f"❌ Failed to scrape {platform}: {result.error_message}")
+            
+        except Exception as e:
+            print(f"❌ Error scraping {platform}: {e}")
+            state.error = str(e)
+        
+        state.current_platform += 1
+        return {"status": "scraping"}
+    
+    def complete_node(state: ScrapingWorkflowState) -> Dict[str, Any]:
+        """Complete the workflow."""
+        state.status = "completed"
+        print(f"🎉 Workflow completed! Total movies: {len(state.movies)}")
+        
+        return {
+            "status": "completed",
+            "total_movies": len(state.movies),
+            "platforms": state.platforms,
+            "movies": [movie.to_dict() for movie in state.movies]
+        }
+    
+    # Create the graph
+    workflow = StateGraph(ScrapingWorkflowState)
+    
+    # Add nodes
+    workflow.add_node("start", start_node)
+    workflow.add_node("scrape_platform", scrape_platform_node)
+    workflow.add_node("complete", complete_node)
+    
+    # Add edges
+    workflow.add_edge(START, "start")
+    workflow.add_edge("start", "scrape_platform")
+    workflow.add_edge("scrape_platform", "scrape_platform")
+    workflow.add_edge("scrape_platform", "complete")
+    workflow.add_edge("complete", END)
+    
+    # Compile the workflow
+    return workflow.compile()
+
+def run_scraping_workflow(search_term: str = "", max_movies: int = 20) -> Dict[str, Any]:
+    """Run the complete scraping workflow."""
+    
+    # Create workflow
+    workflow = create_scraping_workflow()
+    
+    # Create initial state
+    initial_state = ScrapingWorkflowState()
+    initial_state.search_term = search_term
+    initial_state.max_movies = max_movies
+    
+    # Run workflow
+    print("🚀 Starting LangGraph scraping workflow...")
+    result = workflow.invoke(initial_state)
+    
+    return result
+
+print("✅ LangGraph workflow created successfully!")
+
+## Cell 6: Test the Scraper Agent
+# Test the scraper agent
+print("🧪 Testing scraper agent...")
+
+# Test with a simple search
+search_term = "action"  # You can change this
+max_movies = 3  # Small number for testing
+
+print(f"🔍 Searching for: '{search_term}' movies (max {max_movies} per platform)")
+
+# Try LangGraph workflow first
+try:
+    print("\n🔄 Attempting to use LangGraph workflow...")
+    result = run_scraping_workflow(search_term, max_movies)
+except Exception as e:
+    print(f"⚠️ LangGraph workflow failed: {e}")
+    print("🔄 Falling back to simple workflow...")
+    result = scrape_with_workflow(search_term, max_movies)
+
+print("\n✅ Scraping completed!")
+
+## Cell 7: Display Results
+# Display the results
+if result and result.get('total_movies', 0) > 0:
+    print(f"\n🎬 Scraping Results Summary")
+    print("=" * 50)
+    print(f"Search Term: {result.get('search_term', 'N/A')}")
+    print(f"Total Movies: {result['total_movies']}")
+    print(f"Successful Platforms: {result.get('successful_platforms', 0)}")
+    print(f"Platforms: {', '.join(result.get('platforms', []))}")
+    
+    print(f"\n📽️ Movie Details (showing first 10):")
+    print("-" * 50)
+    
+    for i, movie in enumerate(result['movies'][:10], 1):
+        print(f"{i:2d}. {movie['title']}")
+        if movie.get('year'):
+            print(f"     Year: {movie['year']}")
+        if movie.get('rating'):
+            print(f"     Rating: {movie['rating']}/10")
+        if movie.get('genre'):
+            print(f"     Genre: {movie['genre']}")
+        if movie.get('platform'):
+            print(f"     Platform: {movie['platform']}")
+        if movie.get('description'):
+            print(f"     Description: {movie['description'][:100]}...")
+        print()
+    
+    if result['total_movies'] > 10:
+        print(f"... and {result['total_movies'] - 10} more movies")
+        
+else:
+    print("❌ No movies found or scraping failed!")
+
+## Cell 8: Save Results to File
+import json
+from google.colab import files
+
+# Save results to a JSON file
+if result and result.get('total_movies', 0) > 0:
+    filename = f"review_sage_movies_{search_term}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
+    
+    with open(filename, 'w', encoding='utf-8') as f:
+        json.dump(result, f, indent=2, ensure_ascii=False)
+    
+    print(f"💾 Results saved to: {filename}")
+    
+    # Download the file
+    files.download(filename)
+    
+else:
+    print("❌ No results to save!")
+
+## Cell 9: Interactive Scraping
+# Interactive scraping function
+def interactive_scraping():
+    """Interactive scraping session."""
+    print("🎬 Review Sage - Interactive Scraping Session")
+    print("=" * 60)
+    
+    while True:
+        # Get user input
+        search_term = input("\n🔍 Enter movie search term (or 'quit' to exit): ").strip()
+        
+        if search_term.lower() in ['quit', 'exit', 'q']:
+            print("👋 Goodbye!")
+            break
+        
+        if not search_term:
+            print("⚠️ Please enter a search term.")
+            continue
+        
+        # Get max movies
+        try:
+            max_movies = int(input("📽️ Max movies per platform (default 10): ") or "10")
+        except ValueError:
+            max_movies = 10
+        
+        print(f"\n🚀 Starting scraping for: '{search_term}' (max {max_movies} per platform)")
+        
+        # Run scraping
+        try:
+            result = scrape_with_workflow(search_term, max_movies)
+            
+            if result and result.get('total_movies', 0) > 0:
+                print(f"\n✅ Found {result['total_movies']} movies!")
+                
+                # Show first few results
+                for i, movie in enumerate(result['movies'][:5], 1):
+                    print(f"{i}. {movie['title']} ({movie.get('platform', 'N/A')})")
+                    
+            else:
+                print("❌ No movies found!")
+                
+        except Exception as e:
+            print(f"❌ Scraping failed: {e}")
+        
+        print("\n" + "-" * 60)
+
+# Uncomment the line below to start interactive scraping
+# interactive_scraping()
+
+print("✅ Interactive scraping function ready! Uncomment the last line to use it.")
+
+## Instructions:
+# 1. Copy each cell content into separate Google Colab cells
+# 2. Replace "your_google_api_key_here" with your actual Google API key
+# 3. Run cells in order from top to bottom
+# 4. The system will scrape movies from IMDB and BookMyShow
+# 5. Results will be displayed and can be saved to JSON files
+# 6. Use interactive scraping for custom searches
+
+## Features:
+# - Web scraping from IMDB and BookMyShow
+# - LangGraph workflows for intelligent processing
+# - Data storage in JSON format
+# - Search and filter movies by title
+# - Detailed information including ratings, genres
+# - Simple and fast - each component under 150 lines
+# - Error handling and graceful fallbacks
+# - Respectful scraping with built-in delays
